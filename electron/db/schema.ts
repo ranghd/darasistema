@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS notas_factura (
   total REAL NOT NULL DEFAULT 0,
   anulacion INTEGER NOT NULL DEFAULT 0,
   asiento_id INTEGER REFERENCES asientos(id),
+  detalle TEXT,
   creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -166,6 +167,7 @@ CREATE TABLE IF NOT EXISTS ecf_documentos (
   codigo_seguridad TEXT,
   fecha_firma TEXT,
   mensaje TEXT,
+  detalle TEXT,
   intentos INTEGER NOT NULL DEFAULT 0,
   creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),

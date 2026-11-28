@@ -46,6 +46,16 @@ function esElectronica(db: DB, facturaId: number): boolean {
   return !!db.prepare(`SELECT 1 FROM ecf_documentos WHERE factura_id = ? AND clase = 'FACTURA' AND modo = 'real'`).get(facturaId);
 }
 
+// Cuanto se ha devuelto ya de cada renglon de la factura con notas de credito por devolucion.
+function devueltoPorLinea(db: DB, facturaId: number): Map<number, number> {
+  const notas = db.prepare(`SELECT detalle FROM notas_factura WHERE factura_id = ? AND tipo = 'CREDITO' AND detalle IS NOT NULL`).all(facturaId) as { detalle: string }[];
+  const total = new Map<number, number>();
+  for (const n of notas) {
+    for (const x of JSON.parse(n.detalle) as { linea_id: number; cantidad: number }[]) total.set(x.linea_id, (total.get(x.linea_id) ?? 0) + x.cantidad);
+  }
+  return total;
+}
+
 const MSG_NOTA_ELECTRONICA = "Esta factura es electronica: por ahora sus notas de debito o credito se emiten desde el portal de ef2.";
 
 // Para documentos que no deben bloquear el flujo si no hay secuencia configurada
@@ -108,8 +118,9 @@ export function registerFacturasIpc(db: DB) {
         `SELECT fl.*, p.nombre as producto_nombre, p.maneja_envase, p.fianza_envase FROM factura_lineas fl
          JOIN productos p ON p.id = fl.producto_id WHERE fl.factura_id = ?`
       )
-      .all(id);
-    return { ...factura, lineas } as FacturaDetalle;
+      .all(id) as any[];
+    const devuelto = devueltoPorLinea(db, id);
+    return { ...factura, lineas: lineas.map((l) => ({ ...l, devuelto: devuelto.get(l.id) ?? 0 })) } as FacturaDetalle;
   });
 
   ipcMain.handle("facturas:crear", (_e, input: NuevaFacturaInput) => {
@@ -307,6 +318,12 @@ export function registerFacturasIpc(db: DB) {
     const factura = db.prepare(`SELECT * FROM facturas WHERE id = ?`).get(id) as Factura | undefined;
     if (!factura) throw new Error("Factura no encontrada");
     if (factura.estado === "ANULADA") return factura;
+    if (
+      db.prepare(`SELECT 1 FROM ecf_documentos WHERE factura_id = ? AND clase = 'NOTA_CREDITO' AND detalle IS NOT NULL`).get(id) ||
+      db.prepare(`SELECT 1 FROM notas_factura WHERE factura_id = ? AND detalle IS NOT NULL`).get(id)
+    ) {
+      throw new Error("Esta factura ya tiene una devolucion con nota de credito: no se puede anular completa. Haz otra nota de credito con lo que falta.");
+    }
     // Si se anula con la caja abierta, la devolucion sale de esa jornada.
     const sesionAnulacion = validarSesionAbierta(db, cajaSesionId);
 
@@ -362,6 +379,116 @@ export function registerFacturasIpc(db: DB) {
     run();
     return db.prepare(`SELECT * FROM facturas WHERE id = ?`).get(id) as Factura;
   });
+
+  // Devolucion de productos con nota de credito ligada a la factura: lo devuelto vuelve al inventario, la venta baja por
+  // ese monto y se le devuelve el dinero al cliente (o se le rebaja la deuda si fue a credito).
+  // Solo facturas electronicas (E31, y tambien E32/E45): queda pendiente la nota E34 por lo devuelto, ligada al e-NCF de la
+  // factura (la envia la nube). Una por factura. No se usan notas B04.
+  ipcMain.handle(
+    "facturas:devolver",
+    (_e, input: { factura_id: number; lineas: { linea_id: number; cantidad: number }[]; motivo: string; caja_sesion_id?: number | null }) => {
+      const factura = db.prepare(`SELECT * FROM facturas WHERE id = ?`).get(input.factura_id) as
+        | (Factura & { caja_sesion_id: number | null; fianza_total: number })
+        | undefined;
+      if (!factura) throw new Error("Factura no encontrada");
+      if (factura.estado === "ANULADA") throw new Error("La factura esta anulada: no se le puede devolver nada");
+      if (!esElectronica(db, factura.id)) throw new Error("La nota de credito E34 solo se hace a facturas electronicas (E31)");
+      if (!factura.ncf?.startsWith("E")) throw new Error("La factura no tiene su numero E todavia: espera a que salga para hacer la nota de credito");
+      if (db.prepare(`SELECT 1 FROM ecf_documentos WHERE factura_id = ? AND clase = 'NOTA_CREDITO'`).get(factura.id)) {
+        throw new Error("Esta factura ya tiene una nota de credito E34");
+      }
+      const motivo = input.motivo?.trim();
+      if (!motivo) throw new Error("Escribe el motivo de la devolucion");
+      const sesion = validarSesionAbierta(db, input.caja_sesion_id);
+
+      const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+      const vendidas = db
+        .prepare(
+          `SELECT fl.id, fl.producto_id, fl.modalidad, fl.cantidad, fl.subtotal, fl.itbis, p.nombre, p.maneja_envase, p.costo_contenido, p.cuenta_ingreso_id, p.cuenta_costo_id, p.cuenta_inventario_id
+           FROM factura_lineas fl JOIN productos p ON p.id = fl.producto_id WHERE fl.factura_id = ?`
+        )
+        .all(factura.id) as any[];
+      const yaDevuelto = devueltoPorLinea(db, factura.id);
+      const devueltas = (input.lineas ?? [])
+        .filter((x) => x.cantidad > 0)
+        .map((x) => {
+          const l = vendidas.find((v) => v.id === x.linea_id);
+          if (!l) throw new Error("Ese producto no es de esta factura");
+          const queda = l.cantidad - (yaDevuelto.get(l.id) ?? 0);
+          if (x.cantidad > queda + 1e-9) {
+            throw new Error(queda > 0 ? `De ${l.nombre} solo quedan ${queda} por devolver` : `${l.nombre} ya se devolvio completo`);
+          }
+          const parte = x.cantidad / l.cantidad;
+          // el ITBIS sale del total devuelto: asi 2 de 5 cilindros de RD$1,300 dan justo RD$2,600
+          const subtotalParte = r2(l.subtotal * parte);
+          return { ...l, devuelve: x.cantidad, subtotal: subtotalParte, itbis: r2(r2((l.subtotal + l.itbis) * parte) - subtotalParte) };
+        });
+      if (!devueltas.length) throw new Error("Marca al menos un producto devuelto");
+      if (new Set(devueltas.map((d) => d.id)).size !== devueltas.length) throw new Error("Un producto esta repetido");
+      if (vendidas.every((v) => devueltas.some((d) => d.id === v.id && d.devuelve === v.cantidad))) {
+        throw new Error("Si devolvio todo lo de la factura, usa el boton Anular");
+      }
+      const subtotal = r2(devueltas.reduce((s, d) => s + d.subtotal, 0));
+      const itbis = r2(devueltas.reduce((s, d) => s + d.itbis, 0));
+      const total = r2(subtotal + itbis);
+      const cobrado =
+        factura.condicion_pago === "CREDITO" ? (db.prepare(`SELECT COALESCE(SUM(monto), 0) AS c FROM cobros WHERE factura_id = ?`).get(factura.id) as { c: number }).c : 0;
+      if (factura.condicion_pago === "CREDITO" && r2(factura.total - total) < r2(cobrado)) {
+        throw new Error("El cliente ya pago mas de lo que quedaria debiendo: habla con el administrador");
+      }
+
+      db.transaction(() => {
+        // El numero E34 lo pone la DGII al aceptar la nota (queda anotado en la nota y en la factura).
+        const concepto = `Nota de Credito E34 - Devolucion factura ${factura.ncf}: ${motivo}`;
+        const ingresos = new Map<number, number>();
+        const costos = new Map<number, { costo: number; inventarioId: number }>();
+        for (const d of devueltas) {
+          db.prepare(`UPDATE productos SET existencia = existencia + ? WHERE id = ?`).run(d.devuelve, d.producto_id);
+          if (d.modalidad === "LLENO" && d.maneja_envase) {
+            db.prepare(`UPDATE envases_cliente SET cantidad = cantidad - ? WHERE cliente_id = ? AND producto_id = ?`).run(d.devuelve, factura.cliente_id, d.producto_id);
+          }
+          if (!d.cuenta_ingreso_id) throw new Error(`El producto ${d.nombre} no tiene cuenta de ingreso`);
+          ingresos.set(d.cuenta_ingreso_id, (ingresos.get(d.cuenta_ingreso_id) ?? 0) + d.subtotal);
+          if (d.cuenta_costo_id && d.cuenta_inventario_id) {
+            const prev = costos.get(d.cuenta_costo_id) ?? { costo: 0, inventarioId: d.cuenta_inventario_id };
+            prev.costo += d.costo_contenido * d.devuelve;
+            costos.set(d.cuenta_costo_id, prev);
+          }
+        }
+        const lineasAsiento = [];
+        for (const [cuentaId, monto] of ingresos) lineasAsiento.push({ cuenta_id: cuentaId, debito: r2(monto), credito: 0, descripcion: concepto });
+        if (itbis > 0) lineasAsiento.push({ cuenta_id: cuentaIdPorCodigo(db, CODIGO_ITBIS_PAGAR), debito: itbis, credito: 0, descripcion: concepto });
+        const cuentaCobro = factura.condicion_pago === "CONTADO" ? codigoCobroContado(factura.metodo_pago) : CODIGO_CXC;
+        lineasAsiento.push({ cuenta_id: cuentaIdPorCodigo(db, cuentaCobro), debito: 0, credito: total, descripcion: concepto });
+        for (const [cuentaCostoId, { costo, inventarioId }] of costos) {
+          if (costo <= 0) continue;
+          lineasAsiento.push({ cuenta_id: inventarioId, debito: r2(costo), credito: 0, descripcion: concepto });
+          lineasAsiento.push({ cuenta_id: cuentaCostoId, debito: 0, credito: r2(costo), descripcion: concepto });
+        }
+        const asientoId = crearAsiento(db, { fecha: fechaHoyRD(), concepto, origen: "AJUSTE", referencia_id: factura.id, lineas: lineasAsiento });
+
+        db.prepare(`UPDATE facturas SET subtotal = subtotal - ?, itbis = itbis - ?, total = total - ? WHERE id = ?`).run(subtotal, itbis, total, factura.id);
+        // A credito: si con la rebaja ya quedo cubierta por lo cobrado, se marca pagada.
+        if (factura.condicion_pago === "CREDITO" && r2(factura.total - total) <= r2(cobrado)) {
+          db.prepare(`UPDATE facturas SET estado = 'PAGADA' WHERE id = ?`).run(factura.id);
+        }
+        db.prepare(
+          `INSERT INTO notas_factura (tipo, ncf, factura_id, fecha, motivo, monto, itbis, total, anulacion, asiento_id, detalle) VALUES ('CREDITO', NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+        ).run(factura.id, fechaHoyRD(), motivo, subtotal, itbis, total, asientoId, JSON.stringify(devueltas.map((d) => ({ linea_id: d.id, cantidad: d.devuelve }))));
+        db.prepare(`INSERT INTO ecf_documentos (factura_id, clase, tipo, modo, estado, detalle) VALUES (?, 'NOTA_CREDITO', '34', 'real', 'PENDIENTE', ?)`).run(
+          factura.id,
+          JSON.stringify({ motivo, total, lineas: devueltas.map((d) => ({ nombre: d.nombre, cantidad: d.devuelve, subtotal: d.subtotal, itbis: d.itbis })) })
+        );
+        // Efectivo de una venta de otra jornada: sale de la caja que esta abierta ahora. (De la misma jornada ya baja con la venta.)
+        const enEfectivo = factura.condicion_pago === "CONTADO" && (factura.metodo_pago ?? "EFECTIVO") === "EFECTIVO";
+        if (enEfectivo && sesion && factura.caja_sesion_id !== sesion) {
+          db.prepare(`INSERT INTO caja_movimientos (sesion_id, tipo, motivo, concepto, monto, usuario_nombre, asiento_id) VALUES (?, 'SALIDA', 'DEVOLUCION', ?, ?, 'Administrador', ?)`).run(sesion, concepto, total, asientoId);
+        }
+      })();
+
+      return db.prepare(`SELECT * FROM facturas WHERE id = ?`).get(factura.id) as Factura;
+    }
+  );
 
   ipcMain.handle(
     "facturas:agregarNotaDebito",

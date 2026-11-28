@@ -131,6 +131,7 @@ export const mockApi = {
     anular: async (id: number, _motivo?: string, _cajaSesionId?: number | null, ..._rest: any[]) => facturas.find((f) => f.id === id),
     agregarNotaDebito: async (data: any, ..._rest: any[]) => { warn(); return { ...facturas.find((f) => f.id === data.factura_id), nota_debito_ncf: "B0300000001" }; },
     agregarNotaCredito: async (data: any, ..._rest: any[]) => { warn(); return { ...facturas.find((f) => f.id === data.factura_id), nota_credito_ncf: "B0400000001" }; },
+    devolver: async (_data: { factura_id: number; lineas: { linea_id: number; cantidad: number }[]; motivo: string; caja_sesion_id?: number | null }): Promise<any> => { warn(); throw new Error("No disponible en vista previa"); },
   },
   comprobantes: {
     listar: async (..._args: any[]) => [],
@@ -171,6 +172,7 @@ export const mockApi = {
     reenviar: async (_facturaId: number, _clase?: string): Promise<EcfDocumento> => { warn(); throw new Error("No disponible en vista previa"); },
     registrarManual: async (_data: { factura_id: number; ncf: string }): Promise<EcfDocumento> => { warn(); throw new Error("No disponible en vista previa"); },
     obtenerNota: async (_facturaId: number): Promise<EcfDocumento | null> => null,
+    emitirNota: async (_facturaId: number): Promise<EcfDocumento | null> => null,
     enviarNota: async (_facturaId: number): Promise<EcfDocumento> => { warn(); throw new Error("No disponible en vista previa"); },
     pendientes: async (): Promise<(EcfDocumento & { factura_numero: number; factura_fecha: string; factura_total: number })[]> => [],
     rangos: async (): Promise<EcfRango[]> => [

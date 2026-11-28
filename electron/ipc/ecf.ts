@@ -59,6 +59,11 @@ function guardarRespuesta(db: DB, id: number, r: RespuestaEcf, extra: { modo: st
   if (extra.modo === "real" && extra.clase === "FACTURA" && r.ncf && (r.estado === "ACEPTADO" || r.estado === "EN_PROCESO")) {
     db.prepare(`UPDATE facturas SET ncf = ? WHERE id = ?`).run(r.ncf, extra.facturaId);
   }
+  // El numero de la nota de credito queda anotado en la factura y en la lista de notas.
+  if (extra.modo === "real" && extra.clase === "NOTA_CREDITO" && r.ncf && (r.estado === "ACEPTADO" || r.estado === "EN_PROCESO")) {
+    db.prepare(`UPDATE facturas SET nota_credito_ncf = ? WHERE id = ?`).run(r.ncf, extra.facturaId);
+    db.prepare(`UPDATE notas_factura SET ncf = ? WHERE factura_id = ? AND tipo = 'CREDITO' AND ncf IS NULL`).run(r.ncf, extra.facturaId);
+  }
 }
 
 function marcar(db: DB, id: number, estado: string, mensaje: string | null) {
@@ -100,6 +105,12 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
     return svc;
   };
 
+  /** Los renglones de una devolucion de parte; null si la nota anula toda la factura. */
+  const detalleDe = (docId: number): { motivo: string; total: number; lineas: LineaEcf[] } | null => {
+    const fila = db.prepare(`SELECT detalle FROM ecf_documentos WHERE id = ?`).get(docId) as { detalle: string | null };
+    return fila.detalle ? JSON.parse(fila.detalle) : null;
+  };
+
   // Manda una factura (o su nota de credito) al proveedor. Nunca manda dos veces lo mismo: si no se sabe si la primera
   // llego (INCIERTO), no se vuelve a mandar.
   async function enviar(facturaId: number, clase: "FACTURA" | "NOTA_CREDITO", opciones: { razon?: string } = {}): Promise<EcfDocumento> {
@@ -131,17 +142,20 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
     if (esNota) {
       const original = documento(db, facturaId, "FACTURA");
       if (!original?.ncf) throw new Error("La factura no tiene e-NCF: no hay nada que anular en la DGII");
+      const parte = detalleDe(doc.id);
       payload = construirPayloadEcf({
         tipo: "34",
         emisor,
         config,
-        factura: { ...factura, fecha: fechaHoyRD() }, // la nota sale con la fecha de hoy; la de la original va en la referencia
-        lineas,
+        // la nota sale con la fecha de hoy; la de la original va en la referencia
+        factura: { ...factura, fecha: fechaHoyRD(), ...(parte ? { total: parte.total, fianza_total: 0 } : {}) },
+        lineas: parte ? parte.lineas : lineas,
         cliente,
         referencia: {
           ncf_modificado: original.ncf,
           fecha_ncf_modificado: factura.fecha,
-          razon: opciones.razon || "Anulacion de factura",
+          razon: parte?.motivo || opciones.razon || "Anulacion de factura",
+          codigo: parte ? "3" : "1",
           dias_desde_original: diasEntre(factura.fecha, fechaHoyRD()),
         },
       });
@@ -284,12 +298,17 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
     return documento(db, facturaId, "NOTA_CREDITO") ?? null;
   });
 
-  // Solo administrador: envia la nota de credito (anulacion total) de una factura ya anulada en el sistema que la DGII acepto
-  // y que se quedo sin nota (por ejemplo, se anulo antes de tener su e-NCF). Nunca manda dos veces: lo dudoso no se repite.
+  // La nube la llama despues de registrar una devolucion: manda la nota que quedo pendiente.
+  ipcMain.handle("ecf:emitirNota", (_e, facturaId: number) => (documento(db, facturaId, "NOTA_CREDITO") ? enviar(facturaId, "NOTA_CREDITO") : null));
+
+  // Solo administrador: envia la nota de credito de una factura anulada (o de una devolucion) que se quedo sin nota o que la
+  // DGII rechazo. Nunca manda dos veces lo dudoso; una RECHAZADA no vale, asi que se manda otra con un numero nuevo.
   ipcMain.handle("ecf:enviarNota", async (_e, facturaId: number) => {
     const factura = db.prepare(`SELECT estado FROM facturas WHERE id = ?`).get(facturaId) as { estado: string } | undefined;
     if (!factura) throw new Error("Factura no encontrada");
-    if (factura.estado !== "ANULADA") throw new Error("Primero anula la factura: la nota de credito es para facturas anuladas");
+    const nota = documento(db, facturaId, "NOTA_CREDITO");
+    const esDevolucion = !!nota && !!detalleDe(nota.id);
+    if (factura.estado !== "ANULADA" && !esDevolucion) throw new Error("Primero anula la factura: la nota de credito es para facturas anuladas");
     let original = documento(db, facturaId, "FACTURA");
     if (!original || original.modo !== "real" || !original.ncf) throw new Error("Esta factura no tiene e-NCF: no hay nada que anular en la DGII");
     if (original.estado === "EN_PROCESO") {
@@ -297,8 +316,12 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
       original = documento(db, facturaId, "FACTURA")!;
     }
     if (original.estado !== "ACEPTADO") throw new Error("La DGII todavia no ha aceptado esta factura: consulta su estado mas tarde");
-    if (!documento(db, facturaId, "NOTA_CREDITO")) {
+    if (!nota) {
       db.prepare(`INSERT INTO ecf_documentos (factura_id, clase, tipo, modo, estado) VALUES (?, 'NOTA_CREDITO', '34', 'real', 'PENDIENTE')`).run(facturaId);
+    } else if (nota.estado === "RECHAZADO") {
+      db.prepare(
+        `UPDATE ecf_documentos SET estado = 'PENDIENTE', ncf = NULL, id_proveedor = NULL, track_id = NULL, qr_link = NULL, pdf_url = NULL, xml_path = NULL, codigo_seguridad = NULL, fecha_firma = NULL WHERE id = ?`
+      ).run(nota.id);
     }
     return enviar(facturaId, "NOTA_CREDITO", { razon: "Anulacion de factura" });
   });

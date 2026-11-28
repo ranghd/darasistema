@@ -210,6 +210,10 @@ export function migrar(db: DB) {
     `ALTER TABLE piezas ADD COLUMN compra_id INTEGER REFERENCES compras(id)`,
     // Producto borrado definitivamente que ya tenia ventas o compras: no sale en ningun lado, pero las facturas viejas conservan su nombre.
     `ALTER TABLE productos ADD COLUMN borrado INTEGER NOT NULL DEFAULT 0`,
+    // Nota de credito electronica por devolucion de parte: los renglones devueltos (JSON). Vacio = anula todo.
+    `ALTER TABLE ecf_documentos ADD COLUMN detalle TEXT`,
+    // Nota de credito por devolucion: que se devolvio de cada renglon (JSON [{linea_id, cantidad}]). Vacio = no es devolucion.
+    `ALTER TABLE notas_factura ADD COLUMN detalle TEXT`,
   ];
   for (const sql of columnas) {
     try {

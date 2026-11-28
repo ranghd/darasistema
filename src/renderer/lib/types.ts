@@ -131,6 +131,8 @@ export interface FacturaLinea extends FacturaLineaInput {
   /** Del producto: si es un cilindro (envase retornable) y su fianza. */
   maneja_envase?: number;
   fianza_envase?: number;
+  /** Cuanto ya se devolvio de este renglon con notas de credito. */
+  devuelto?: number;
 }
 
 export interface Factura {

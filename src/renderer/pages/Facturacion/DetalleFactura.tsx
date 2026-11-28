@@ -2,8 +2,8 @@ import { sinImpuestos, soloVentas } from "../../lib/variant";
 import { imprimirFacturaCarta } from "../../lib/facturaCarta";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { api } from "../../lib/api";
-import type { AsientoConLineas, Banco, Cobro, CompanyConfig, Cuenta, FacturaDetalle } from "../../lib/types";
+import { api, mensajeDeError } from "../../lib/api";
+import type { AsientoConLineas, Banco, Cobro, CompanyConfig, FacturaDetalle } from "../../lib/types";
 import { useAuth } from "../../lib/auth";
 import PanelEcf from "./PanelEcf";
 import { esVariantCaja } from "../../lib/variant";
@@ -34,27 +34,21 @@ export default function DetalleFactura() {
   const [factura, setFactura] = useState<FacturaDetalle | null>(null);
   const [cobros, setCobros] = useState<Cobro[]>([]);
   const [empresa, setEmpresa] = useState<CompanyConfig | null>(null);
-  const [cuentasIngreso, setCuentasIngreso] = useState<Cuenta[]>([]);
   const [openCobro, setOpenCobro] = useState(false);
   const [openAnular, setOpenAnular] = useState(false);
-  const [openDebito, setOpenDebito] = useState(false);
-  const [openCredito, setOpenCredito] = useState(false);
+  const [openDevolver, setOpenDevolver] = useState(false);
+  const [devolver, setDevolver] = useState<Record<number, number>>({});
+  const [motivoDevolucion, setMotivoDevolucion] = useState("");
+  const [confirmaDevolucion, setConfirmaDevolucion] = useState(false);
+  const [errorDevolucion, setErrorDevolucion] = useState("");
   const [monto, setMonto] = useState(0);
   const [metodo, setMetodo] = useState<Cobro["metodo"]>("EFECTIVO");
   const [bancos, setBancos] = useState<Banco[]>([]);
   const [bancoId, setBancoId] = useState<number | "">("");
   const [referencia, setReferencia] = useState("");
   const [motivo, setMotivo] = useState("");
-  const [debitoConcepto, setDebitoConcepto] = useState("");
-  const [debitoMonto, setDebitoMonto] = useState(0);
-  const [debitoCuentaId, setDebitoCuentaId] = useState<number | "">("");
-  const [creditoConcepto, setCreditoConcepto] = useState("");
-  const [creditoMonto, setCreditoMonto] = useState(0);
-  const [creditoCuentaId, setCreditoCuentaId] = useState<number | "">("");
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState("");
-  const [errorDebito, setErrorDebito] = useState("");
-  const [errorCredito, setErrorCredito] = useState("");
 
   async function cargar() {
     if (!id) return;
@@ -72,7 +66,6 @@ export default function DetalleFactura() {
   useEffect(() => {
     api.impresion.obtenerConfig().then((c) => setFormatoImpresion(c.formato)).catch(() => {});
     api.config.obtener().then(setEmpresa as any);
-    api.cuentas.listar().then((c) => setCuentasIngreso(c.filter((x) => x.tipo === "INGRESOS" && x.es_movimiento)));
   }, []);
 
   if (!factura) return <p className="text-sm text-slate-400">Cargando...</p>;
@@ -127,53 +120,46 @@ export default function DetalleFactura() {
     }
   }
 
-  function abrirDebito() {
-    setDebitoConcepto("");
-    setDebitoMonto(0);
-    setDebitoCuentaId(cuentasIngreso[0]?.id ?? "");
-    setErrorDebito("");
-    setOpenDebito(true);
+  function abrirDevolver() {
+    setDevolver({});
+    setMotivoDevolucion("");
+    setConfirmaDevolucion(false);
+    setErrorDevolucion("");
+    setOpenDevolver(true);
   }
 
-  async function confirmarDebito(e: React.FormEvent) {
+  // Nota de credito por devolucion: lo que queda por devolver de cada producto y lo que se devuelve en dinero (con ITBIS)
+  const quedaPorDevolver = (l: FacturaDetalle["lineas"][number]) => Math.max(0, l.cantidad - (l.devuelto ?? 0));
+  const esElectronica = !!factura?.ncf?.startsWith("E");
+  const hayDevueltos = (factura?.lineas ?? []).some((l) => (l.devuelto ?? 0) > 0);
+  const puedeNotaCredito =
+    !!factura &&
+    factura.estado !== "ANULADA" &&
+    usuario?.rol === "ADMIN" &&
+    esElectronica &&
+    !factura.nota_credito_ncf &&
+    !hayDevueltos;
+  const totalDevolucion = (factura?.lineas ?? []).reduce((s, l) => s + ((l.subtotal + l.itbis) / l.cantidad) * (devolver[l.id] ?? 0), 0);
+
+  async function confirmarDevolucion(e: React.FormEvent) {
     e.preventDefault();
     if (!factura) return;
-    setErrorDebito("");
-    if (!debitoCuentaId) return setErrorDebito("Seleccione una cuenta de ingreso");
-    if (debitoMonto <= 0) return setErrorDebito("El monto debe ser mayor a cero");
+    if (totalDevolucion <= 0) return setErrorDevolucion("Escribe cuantos productos devolvio");
+    if (!confirmaDevolucion) return setConfirmaDevolucion(true);
     setGuardando(true);
+    setErrorDevolucion("");
     try {
-      await api.facturas.agregarNotaDebito({ factura_id: factura.id, concepto: debitoConcepto || "Cargo adicional", monto: debitoMonto, cuenta_ingreso_id: debitoCuentaId });
-      setOpenDebito(false);
+      await api.facturas.devolver({
+        factura_id: factura.id,
+        lineas: Object.entries(devolver).map(([linea_id, cantidad]) => ({ linea_id: Number(linea_id), cantidad })),
+        motivo: motivoDevolucion,
+        caja_sesion_id: sesion?.id ?? null,
+      });
+      setOpenDevolver(false);
       await cargar();
     } catch (err: any) {
-      setErrorDebito(err?.message ?? "No se pudo agregar la Nota de Debito");
-    } finally {
-      setGuardando(false);
-    }
-  }
-
-  function abrirCredito() {
-    setCreditoConcepto("");
-    setCreditoMonto(0);
-    setCreditoCuentaId(cuentasIngreso[0]?.id ?? "");
-    setErrorCredito("");
-    setOpenCredito(true);
-  }
-
-  async function confirmarCredito(e: React.FormEvent) {
-    e.preventDefault();
-    if (!factura) return;
-    setErrorCredito("");
-    if (!creditoCuentaId) return setErrorCredito("Seleccione una cuenta de ingreso");
-    if (creditoMonto <= 0) return setErrorCredito("El monto debe ser mayor a cero");
-    setGuardando(true);
-    try {
-      await api.facturas.agregarNotaCredito({ factura_id: factura.id, concepto: creditoConcepto || "Ajuste a favor del cliente", monto: creditoMonto, cuenta_ingreso_id: creditoCuentaId });
-      setOpenCredito(false);
-      await cargar();
-    } catch (err: any) {
-      setErrorCredito(err?.message ?? "No se pudo agregar la Nota de Credito");
+      setConfirmaDevolucion(false);
+      setErrorDevolucion(mensajeDeError(err, "No se pudo hacer la devolucion"));
     } finally {
       setGuardando(false);
     }
@@ -210,17 +196,12 @@ export default function DetalleFactura() {
               </Button>
             )}
             {factura.estado === "PENDIENTE" && factura.condicion_pago === "CREDITO" && <Button onClick={abrirCobro}>Registrar cobro</Button>}
-            {factura.estado !== "ANULADA" && !factura.ncf?.startsWith("E") && (
-              <Button variant="secondary" onClick={abrirDebito}>
-                Nota de Debito
-              </Button>
-            )}
-            {factura.estado !== "ANULADA" && !factura.ncf?.startsWith("E") && (
-              <Button variant="secondary" onClick={abrirCredito}>
+            {puedeNotaCredito && (
+              <Button variant="secondary" onClick={abrirDevolver}>
                 Nota de Credito
               </Button>
             )}
-            {factura.estado !== "ANULADA" && (
+            {factura.estado !== "ANULADA" && !hayDevueltos && (
               <Button variant="danger" onClick={() => setOpenAnular(true)}>
                 Anular
               </Button>
@@ -239,7 +220,7 @@ export default function DetalleFactura() {
         </p>
       )}
 
-      <PanelEcf facturaId={factura.id} esAdmin={usuario?.rol === "ADMIN"} anulada={factura.estado === "ANULADA"} onCambio={cargar} />
+      <PanelEcf facturaId={factura.id} esAdmin={usuario?.rol === "ADMIN"} anulada={factura.estado === "ANULADA"} version={`${factura.estado}-${factura.total}`} onCambio={cargar} />
 
       <div className="mb-5 flex items-center gap-3 print:hidden">
         <Badge tone={factura.estado === "PAGADA" ? "green" : factura.estado === "ANULADA" ? "red" : "amber"}>{factura.estado}</Badge>
@@ -271,12 +252,13 @@ export default function DetalleFactura() {
         </div>
       </div>
 
-      <Table columns={["Producto", "Modalidad", "Cantidad", "Precio", "Descuento", ...(sinImpuestos ? [] : ["ITBIS"]), "Subtotal"]}>
+      <Table columns={["Producto", "Modalidad", "Cantidad", ...(hayDevueltos ? ["Devuelto"] : []), "Precio", "Descuento", ...(sinImpuestos ? [] : ["ITBIS"]), "Subtotal"]}>
         {factura.lineas.map((l) => (
           <tr key={l.id}>
             <td className="px-4 py-2.5 font-medium text-slate-800">{l.producto_nombre}</td>
             <td className="px-4 py-2.5">{l.modalidad === "LLENO" ? "Lleno" : "Intercambio"}</td>
             <td className="px-4 py-2.5">{l.cantidad}</td>
+            {hayDevueltos && <td className="px-4 py-2.5 text-red-600">{l.devuelto ? l.devuelto : ""}</td>}
             <td className="px-4 py-2.5">{formatMoney(l.precio_unitario)}</td>
             <td className="px-4 py-2.5">{formatMoney(l.descuento)}</td>
             {!sinImpuestos && <td className="px-4 py-2.5">{formatMoney(l.itbis)}</td>}
@@ -386,54 +368,6 @@ export default function DetalleFactura() {
         </Card>
       )}
 
-      <Modal open={openDebito} onClose={() => setOpenDebito(false)} title="Agregar Nota de Debito (B03)">
-        <form onSubmit={confirmarDebito} className="space-y-3">
-          <p className="text-sm text-slate-600">Usa esto para aumentar el monto de esta factura (ej. un cargo que se olvido cobrar).</p>
-          <Input label="Concepto" value={debitoConcepto} onChange={(e) => setDebitoConcepto(e.target.value)} placeholder="Ej. Cargo por flete adicional" />
-          <Input label="Monto a agregar (antes de ITBIS)" type="number" step="0.01" value={debitoMonto} onChange={(e) => setDebitoMonto(Number(e.target.value))} />
-          <Select label="Cuenta de ingreso" value={debitoCuentaId} onChange={(e) => setDebitoCuentaId(Number(e.target.value))}>
-            {cuentasIngreso.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.codigo} - {c.nombre}
-              </option>
-            ))}
-          </Select>
-          {errorDebito && <p className="text-sm text-red-600">{errorDebito}</p>}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setOpenDebito(false)}>
-              Cancelar
-            </Button>
-            <Button type="submit" disabled={guardando}>
-              {guardando ? "Guardando..." : "Agregar"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal open={openCredito} onClose={() => setOpenCredito(false)} title="Agregar Nota de Credito (B04)">
-        <form onSubmit={confirmarCredito} className="space-y-3">
-          <p className="text-sm text-slate-600">Usa esto para reducir el monto de esta factura sin anularla (ej. una devolucion parcial o un cobro de mas).</p>
-          <Input label="Concepto" value={creditoConcepto} onChange={(e) => setCreditoConcepto(e.target.value)} placeholder="Ej. Devolucion de 1 unidad" />
-          <Input label="Monto a descontar (antes de ITBIS)" type="number" step="0.01" max={factura.subtotal} value={creditoMonto} onChange={(e) => setCreditoMonto(Number(e.target.value))} />
-          <Select label="Cuenta de ingreso afectada" value={creditoCuentaId} onChange={(e) => setCreditoCuentaId(Number(e.target.value))}>
-            {cuentasIngreso.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.codigo} - {c.nombre}
-              </option>
-            ))}
-          </Select>
-          {errorCredito && <p className="text-sm text-red-600">{errorCredito}</p>}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setOpenCredito(false)}>
-              Cancelar
-            </Button>
-            <Button type="submit" disabled={guardando}>
-              {guardando ? "Guardando..." : "Agregar"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
       <Modal open={openCobro} onClose={() => setOpenCobro(false)} title="Registrar cobro">
         <form onSubmit={confirmarCobro} className="space-y-3">
           <Input label="Monto" type="number" step="0.01" max={saldo} value={monto} onChange={(e) => setMonto(Number(e.target.value))} />
@@ -462,6 +396,76 @@ export default function DetalleFactura() {
             </Button>
             <Button type="submit" disabled={guardando}>
               {guardando ? "Guardando..." : "Registrar"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={openDevolver} onClose={() => setOpenDevolver(false)} title="Nota de credito E34 por devolucion">
+        <form onSubmit={confirmarDevolucion} className="space-y-3">
+          <p className="text-sm text-slate-600">
+            Escribe cuantos devolvio de cada producto. Vuelven al inventario, la venta baja por ese monto y la nota queda ligada a la factura{" "}
+            <span className="font-mono">{factura.ncf ?? `#${factura.numero}`}</span>
+            {" "}(sale como nota de credito electronica E34).
+          </p>
+          <div className="space-y-2">
+            {factura.lineas.map((l) => {
+              const queda = quedaPorDevolver(l);
+              const unitario = (l.subtotal + l.itbis) / l.cantidad;
+              return (
+                <div key={l.id} className="flex items-center justify-between gap-3">
+                  <span className={`text-sm ${queda > 0 ? "text-slate-700" : "text-slate-400"}`}>
+                    {l.producto_nombre}{" "}
+                    <span className="text-slate-400">
+                      ({queda > 0 ? `puede devolver hasta ${queda}` : "ya devuelto"}
+                      {l.devuelto ? `, ya devolvio ${l.devuelto}` : ""} · {formatMoney(unitario)} c/u)
+                    </span>
+                  </span>
+                  <div className="flex w-28 items-center gap-1">
+                    <Input
+                      type="number"
+                      step="any"
+                      min={0}
+                      max={queda}
+                      disabled={queda <= 0}
+                      value={devolver[l.id] ?? ""}
+                      placeholder="0"
+                      onChange={(e) => {
+                        setConfirmaDevolucion(false);
+                        setDevolver({ ...devolver, [l.id]: Math.min(queda, Math.max(0, Number(e.target.value))) });
+                      }}
+                    />
+                    {queda > 0 && (
+                      <button
+                        type="button"
+                        className="text-xs text-blue-600 hover:underline"
+                        onClick={() => {
+                          setConfirmaDevolucion(false);
+                          setDevolver({ ...devolver, [l.id]: queda });
+                        }}
+                      >
+                        Todo
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <Input label="Motivo de la devolucion" value={motivoDevolucion} onChange={(e) => setMotivoDevolucion(e.target.value)} placeholder="Ej. Cilindro con fuga" required />
+          <p className="text-base font-semibold text-slate-900">
+            {factura.condicion_pago === "CREDITO" ? "Se le rebaja de la deuda" : "Se le devuelve"}: {formatMoney(totalDevolucion)}
+          </p>
+          <p className="text-xs text-slate-500">
+            Se hace una sola nota de credito por factura, y despues ya no se puede anular. No devuelve la fianza del cilindro.
+          </p>
+          {errorDevolucion && <p className="text-sm text-red-600">{errorDevolucion}</p>}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setOpenDevolver(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="danger" disabled={guardando}>
+              {guardando ? "Guardando..." : confirmaDevolucion ? "¿Seguro? Pulsa otra vez" : "Hacer nota de credito"}
             </Button>
           </div>
         </form>

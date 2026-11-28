@@ -315,6 +315,15 @@ export class Empresa extends DurableObject {
         /* queda anotado en ecf_documentos */
       }
     }
+    // Devolucion de productos: la venta ya quedo corregida; la nota de credito sale aqui. Si ef2 falla queda anotada.
+    if (canal === "facturas:devolver" && resultado?.id) {
+      try {
+        await this.handlers["ecf:emitirNota"]({}, resultado.id);
+      } catch {
+        /* queda en ecf_documentos */
+      }
+      resultado = this.db.prepare(`SELECT * FROM facturas WHERE id = ?`).get(resultado.id) ?? resultado;
+    }
     return resultado;
   }
 

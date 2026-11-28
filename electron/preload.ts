@@ -45,6 +45,7 @@ const api = {
     anular: (id: number, motivo: string, cajaSesionId?: number | null) => invoke("facturas:anular", id, motivo, cajaSesionId),
     agregarNotaDebito: (data: any) => invoke("facturas:agregarNotaDebito", data),
     agregarNotaCredito: (data: any) => invoke("facturas:agregarNotaCredito", data),
+    devolver: (data: any) => invoke("facturas:devolver", data),
   },
   platos: {
     listar: (fecha: string) => invoke("platos:listar", fecha),
@@ -81,6 +82,7 @@ const api = {
     reenviar: (facturaId: number, clase?: string) => invoke("ecf:reenviar", facturaId, clase),
     registrarManual: (data: any) => invoke("ecf:registrarManual", data),
     obtenerNota: (facturaId: number) => invoke("ecf:obtenerNota", facturaId),
+    emitirNota: (facturaId: number) => invoke("ecf:emitirNota", facturaId),
     enviarNota: (facturaId: number) => invoke("ecf:enviarNota", facturaId),
     pendientes: () => invoke("ecf:pendientes"),
     probar: () => invoke("ecf:probar"),

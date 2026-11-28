@@ -64,6 +64,8 @@ export interface ReferenciaEcf {
   fecha_ncf_modificado: string; // YYYY-MM-DD
   razon: string;
   dias_desde_original: number;
+  /** "1" anula todo (por defecto); "3" corrige montos (devolucion de parte). */
+  codigo?: "1" | "3";
 }
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -176,11 +178,12 @@ export function construirPayloadEcf(e: EntradaPayload): { ECF: unknown } {
   if (tipo === "45" && !e.proforma) idDoc.FechaVencimientoSecuencia = config.vencimiento_45 ?? "31-12-2027";
   if (credito) {
     idDoc.FechaLimitePago = fechaEcf(sumarDias(factura.fecha, 30));
-    idDoc.TerminoPago = "30 dias";
+    if (tipo !== "34") idDoc.TerminoPago = "30 dias";
   } else if (tipo === "32" || e.proforma) {
     idDoc.FechaLimitePago = fechaEcf(factura.fecha);
   }
-  idDoc.TablaFormasPago = { FormaDePago: [{ FormaPago: credito ? "4" : FORMA_PAGO[factura.metodo_pago ?? "EFECTIVO"] ?? "1", MontoPago: m2(montoTotal) }] };
+  // La DGII RECHAZA la nota de credito (34) si lleva la forma de pago.
+  if (tipo !== "34") idDoc.TablaFormasPago = { FormaDePago: [{ FormaPago: credito ? "4" : FORMA_PAGO[factura.metodo_pago ?? "EFECTIVO"] ?? "1", MontoPago: m2(montoTotal) }] };
 
   const emisorEcf: Record<string, string> = {
     RNCEmisor: rncEmisor,
@@ -219,7 +222,7 @@ export function construirPayloadEcf(e: EntradaPayload): { ECF: unknown } {
     encabezado.InformacionReferencia = {
       NCFModificado: e.referencia.ncf_modificado,
       FechaNCFModificado: fechaEcf(e.referencia.fecha_ncf_modificado),
-      CodigoModificacion: "1",
+      CodigoModificacion: e.referencia.codigo ?? "1",
       RazonModificacion: limpio(e.referencia.razon, 90) || "Anulacion de factura",
     };
   }
