@@ -27,8 +27,8 @@ export default function PanelEcf({ facturaId, esAdmin, anulada, version, onCambi
 
   async function cargar() {
     setEcf((await api.ecf.obtener(facturaId).catch(() => null)) as EcfDocumento | null);
-    // la nota de credito (anulacion o devolucion) la ve el administrador
-    setNota(esAdmin ? ((await api.ecf.obtenerNota(facturaId).catch(() => null)) as EcfDocumento | null) : null);
+    // la nota de credito (anulacion o devolucion)
+    setNota((await api.ecf.obtenerNota(facturaId).catch(() => null)) as EcfDocumento | null);
   }
   useEffect(() => {
     setConfirmaNota(false);
@@ -101,7 +101,7 @@ export default function PanelEcf({ facturaId, esAdmin, anulada, version, onCambi
           </div>
         </div>
       )}
-      {esAdmin && (anulada || nota) && ecf.modo === "real" && ecf.ncf && (
+      {(anulada || nota) && ecf.modo === "real" && ecf.ncf && (
         <div className="mt-3 space-y-2 border-t border-slate-100 pt-3 text-sm text-slate-600">
           <p className="font-semibold text-slate-700">Nota de crédito ante la DGII</p>
           {nota && (nota.estado === "ACEPTADO" || nota.estado === "EN_PROCESO") ? (

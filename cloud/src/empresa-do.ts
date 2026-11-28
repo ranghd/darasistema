@@ -43,7 +43,7 @@ export interface SesionEmpresa {
 }
 
 const MAX_FALLOS = 5;
-const CANALES_CON_AUTOR = new Set(["facturas:crear", "recibos:crear", "gastos:crear"]);
+const CANALES_CON_AUTOR = new Set(["facturas:crear", "facturas:devolver", "recibos:crear", "gastos:crear"]);
 // Canales de caja: en que argumento va el objeto donde se inyecta { autor } desde la sesion.
 const CANALES_CAJA_AUTOR: Record<string, number> = {
   "caja:abrir": 0,

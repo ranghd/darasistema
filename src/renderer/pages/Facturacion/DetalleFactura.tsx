@@ -135,7 +135,6 @@ export default function DetalleFactura() {
   const puedeNotaCredito =
     !!factura &&
     factura.estado !== "ANULADA" &&
-    usuario?.rol === "ADMIN" &&
     esElectronica &&
     !factura.nota_credito_ncf &&
     !hayDevueltos;

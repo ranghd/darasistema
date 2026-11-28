@@ -386,7 +386,7 @@ export function registerFacturasIpc(db: DB) {
   // factura (la envia la nube). Una por factura. No se usan notas B04.
   ipcMain.handle(
     "facturas:devolver",
-    (_e, input: { factura_id: number; lineas: { linea_id: number; cantidad: number }[]; motivo: string; caja_sesion_id?: number | null }) => {
+    (_e, input: { factura_id: number; lineas: { linea_id: number; cantidad: number }[]; motivo: string; caja_sesion_id?: number | null; creado_por?: string | null }) => {
       const factura = db.prepare(`SELECT * FROM facturas WHERE id = ?`).get(input.factura_id) as
         | (Factura & { caja_sesion_id: number | null; fianza_total: number })
         | undefined;
@@ -482,7 +482,7 @@ export function registerFacturasIpc(db: DB) {
         // Efectivo de una venta de otra jornada: sale de la caja que esta abierta ahora. (De la misma jornada ya baja con la venta.)
         const enEfectivo = factura.condicion_pago === "CONTADO" && (factura.metodo_pago ?? "EFECTIVO") === "EFECTIVO";
         if (enEfectivo && sesion && factura.caja_sesion_id !== sesion) {
-          db.prepare(`INSERT INTO caja_movimientos (sesion_id, tipo, motivo, concepto, monto, usuario_nombre, asiento_id) VALUES (?, 'SALIDA', 'DEVOLUCION', ?, ?, 'Administrador', ?)`).run(sesion, concepto, total, asientoId);
+          db.prepare(`INSERT INTO caja_movimientos (sesion_id, tipo, motivo, concepto, monto, usuario_nombre, asiento_id) VALUES (?, 'SALIDA', 'DEVOLUCION', ?, ?, ?, ?)`).run(sesion, concepto, total, input.creado_por ?? "Administrador", asientoId);
         }
       })();
 

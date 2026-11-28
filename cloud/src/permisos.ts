@@ -73,6 +73,10 @@ export const CANALES_CAJERO = new Set([
   "ecf:reintentarTodas",
   // Configuracion de la caja: los rangos E que tiene ef2 (solo lectura)
   "ecf:rangos",
+  // Gas Damian: la caja tambien hace notas de credito (devolucion de productos o factura anulada)
+  "facturas:devolver",
+  "ecf:obtenerNota",
+  "ecf:enviarNota",
 ]);
 
 // La caja de Gas Damian y la de la fritura (yerikafr) tambien llevan el inventario. Solo esas empresas:
