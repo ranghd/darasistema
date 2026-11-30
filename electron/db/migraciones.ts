@@ -214,6 +214,8 @@ export function migrar(db: DB) {
     `ALTER TABLE ecf_documentos ADD COLUMN detalle TEXT`,
     // Nota de credito por devolucion: que se devolvio de cada renglon (JSON [{linea_id, cantidad}]). Vacio = no es devolucion.
     `ALTER TABLE notas_factura ADD COLUMN detalle TEXT`,
+    // Por cual numero iba ef2 antes de mandar: para encontrar despues el comprobante de una factura que quedo sin numero.
+    `ALTER TABLE ecf_documentos ADD COLUMN desde INTEGER`,
   ];
   for (const sql of columnas) {
     try {

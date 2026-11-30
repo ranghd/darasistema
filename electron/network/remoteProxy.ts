@@ -111,7 +111,9 @@ function describirFalloDeRed(err: any, servidorUrl: string, nube: boolean): Erro
 async function postJson(servidorUrlCruda: string, ruta: string, cuerpo: unknown, opciones: { token?: string | null; nube: boolean }) {
   const servidorUrl = normalizarServidorUrl(servidorUrlCruda);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opciones.nube ? 20000 : 8000);
+  // Cobrar, anular y las notas esperan a ef2, que puede tardar: si la caja corta antes, el cajero repite la venta.
+  const esperaEf2 = /^(facturas:(crear|anular|devolver)|ecf:)/.test(String((cuerpo as { canal?: unknown })?.canal));
+  const timeout = setTimeout(() => controller.abort(), opciones.nube ? (esperaEf2 ? 180000 : 20000) : 8000);
   let res: RespuestaHttp;
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };

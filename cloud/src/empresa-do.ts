@@ -144,6 +144,12 @@ export class Empresa extends DurableObject {
     return { http, ok: http === 200 && tipos.length > 0, tipos, mensaje: http === 200 ? null : String(cuerpo?.message ?? cuerpo?.error ?? "sin detalle").slice(0, 200) };
   }
 
+  // Ventas electronicas que quedaron sin numero: cada minuto se buscan o se mandan de nuevo hasta que salgan.
+  async alarm(): Promise<void> {
+    const quedan = (await this.handlers["ecf:completarPendientes"]({})) as number;
+    if (quedan > 0) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+  }
+
   private tokenEcf(clave?: string): string | null {
     if (!clave) return null;
     try {
@@ -305,6 +311,8 @@ export class Empresa extends DurableObject {
           .run(String(err?.message ?? "No se pudo emitir el comprobante electronico").slice(0, 300), resultado.id);
       }
       resultado = this.db.prepare(`SELECT * FROM facturas WHERE id = ?`).get(resultado.id) ?? resultado;
+      // Salio sin numero: se sigue intentando solo (ver alarm).
+      if (!resultado.ncf) await this.ctx.storage.setAlarm(Date.now() + 60_000);
     }
     // Anular una factura electronica en modo real: la nota de credito electronica sale sola. Si ef2 falla,
     // la anulacion en el sistema ya quedo hecha y la nota queda pendiente para reenviarla (no se pierde).

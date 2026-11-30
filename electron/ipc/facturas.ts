@@ -125,6 +125,9 @@ export function registerFacturasIpc(db: DB) {
 
   ipcMain.handle("facturas:crear", (_e, input: NuevaFacturaInput) => {
     if (!input.lineas || input.lineas.length === 0) throw new Error("La factura debe tener al menos una linea");
+    // Una venta en cero o en negativo no existe (y la DGII rechaza su comprobante).
+    if (input.lineas.some((l) => !(l.cantidad > 0))) throw new Error("La cantidad de cada producto debe ser mayor que cero");
+    if (input.lineas.some((l) => l.cantidad * l.precio_unitario - (l.descuento || 0) < -0.001)) throw new Error("El descuento no puede ser mayor que el precio");
     const tipoNcf = tipoNcfRecibido(input.tipo_ncf, input.codigos_ncf) as TipoNcfVenta;
     if (!TIPOS_NCF_VENTA.includes(tipoNcf)) throw new Error(`Tipo de comprobante no valido para una factura: ${input.tipo_ncf}. Use ${TIPOS_NCF_VENTA.map((t) => NCF_LABELS[t]).join(", ")}.`);
     // Factura electronica: el numero (e-NCF) lo asigna el proveedor al emitirla, no esta secuencia local.

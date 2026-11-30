@@ -18,8 +18,15 @@ export interface ServicioEcf {
 
 // Una peticion "ENVIANDO" de hace mas de esto ya no esta en curso (se corto): queda INCIERTA.
 const ENVIANDO_MAX_MS = 3 * 60 * 1000;
+// Cuando ef2 dice que no hizo el comprobante: cuantas veces se manda en total y cuanto se espera entre una y otra.
+const INTENTOS = 3;
+const PAUSA_MS = 2000;
+// Una factura sin numero se revisa al abrirla o imprimirla, pero no mas seguido que esto.
+const REVISAR_CADA_MS = 30 * 1000;
 
 const ESTADOS_LISTOS = ["ACEPTADO", "PROFORMA"];
+// Estados en los que el numero guardado es de verdad de ese comprobante.
+const CON_NUMERO_PROPIO = "'ACEPTADO','EN_PROCESO','PROFORMA','RECHAZADO'";
 
 // Los que quedaron anotados como ERROR cuando ef2 se rompio por dentro ("Fatal error"): tampoco se sabe si salieron.
 const seRompioElProveedor = (d: { estado: string; mensaje?: string | null }) => d.estado === "ERROR" && /Fatal error/i.test(d.mensaje ?? "");
@@ -105,6 +112,9 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
     return svc;
   };
 
+  /** Ya lo tiene otro comprobante confirmado. Los intentos fallidos o dudosos no cuentan: ef2 puede haber reusado su numero. */
+  const numeroOcupado = (ncf: string) => !!db.prepare(`SELECT 1 FROM ecf_documentos WHERE ncf = ? AND estado IN (${CON_NUMERO_PROPIO})`).get(ncf);
+
   /** Los renglones de una devolucion de parte; null si la nota anula toda la factura. */
   const detalleDe = (docId: number): { motivo: string; total: number; lineas: LineaEcf[] } | null => {
     const fila = db.prepare(`SELECT detalle FROM ecf_documentos WHERE id = ?`).get(docId) as { detalle: string | null };
@@ -169,25 +179,40 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
 
     // Por cual numero va ef2 antes de mandar: si despues contesta mal, el nuestro es uno de los que se usaron desde aqui.
     const antes = proforma ? null : await ultimoNumero(tipo).catch(() => null);
+    db.prepare(`UPDATE ecf_documentos SET desde = ? WHERE id = ?`).run(antes, doc.id);
 
     let respuesta: RespuestaEcf;
-    try {
-      const { http, cuerpo } = await s.llamar("POST", "/procesar_factura.php", payload);
-      respuesta = leerRespuestaEcf(http, cuerpo, proforma && !esNota);
-    } catch (err: any) {
-      // Se corto la comunicacion: puede que ef2 si la haya recibido.
-      respuesta = {
-        estado: "INCIERTO",
-        mensaje: `No se supo si ef2 recibio el comprobante (${err?.message ?? "sin conexion"}). Revisa en su portal antes de reenviar.`,
-        ncf: null,
-        id_proveedor: null,
-        track_id: null,
-        qr_link: null,
-        pdf_url: null,
-        xml_path: null,
-        codigo_seguridad: null,
-        fecha_firma: null,
-      };
+    for (let intento = 1; ; intento++) {
+      // El numero que ef2 dice haber revertido: es la unica respuesta con la que es seguro mandarla otra vez.
+      let revertido: string | null = null;
+      try {
+        const { http, cuerpo } = await s.llamar("POST", "/procesar_factura.php", payload);
+        respuesta = leerRespuestaEcf(http, cuerpo, proforma && !esNota);
+        if (respuesta.estado === "ERROR" && cuerpo?.ncf_revertido === true && typeof cuerpo.ncf === "string") revertido = cuerpo.ncf;
+      } catch (err: any) {
+        // Se corto la comunicacion: puede que ef2 si la haya recibido.
+        respuesta = {
+          estado: "INCIERTO",
+          mensaje: `No se supo si ef2 recibio el comprobante (${err?.message ?? "sin conexion"}). Revisa en su portal antes de reenviar.`,
+          ncf: null,
+          id_proveedor: null,
+          track_id: null,
+          qr_link: null,
+          pdf_url: null,
+          xml_path: null,
+          codigo_seguridad: null,
+          fecha_firma: null,
+        };
+      }
+      if (!revertido || intento >= INTENTOS) break;
+      // ef2 dice que no la hizo (por ejemplo, se le corto la conexion con la DGII). Se comprueba antes de repetir.
+      const guardado = await buscarEnEf2(revertido).catch(() => undefined);
+      if (guardado === undefined) break;
+      if (guardado && esElMismoEnviado(guardado, payload) && !numeroOcupado(revertido)) {
+        respuesta = respuestaDeAuditoria(guardado);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, PAUSA_MS * intento));
     }
     if (respuesta.estado === "INCIERTO" && antes !== null) {
       respuesta = (await recuperarEnvio(tipo, antes, payload).catch(() => null)) ?? respuesta;
@@ -199,7 +224,38 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
 
   ipcMain.handle("ecf:estado", (): EcfEstado => ({ modo: svc?.config().modo ?? "apagado" }));
 
+  // Al abrir o imprimir una factura que quedo sin numero se arregla sola: si no se sabe si salio, se busca en ef2 (nunca
+  // se repite); si ef2 no la hizo, se manda de nuevo, salvo que la venta ya se haya repetido en otra factura.
+  async function completarSola(facturaId: number): Promise<void> {
+    const f = db
+      .prepare(
+        `SELECT d.id, d.tipo, d.estado, d.mensaje, d.desde, d.actualizado_en, f.estado AS factura_estado, f.cliente_id, f.total
+         FROM ecf_documentos d JOIN facturas f ON f.id = d.factura_id WHERE d.factura_id = ? AND d.clase = 'FACTURA' AND d.modo = 'real'`
+      )
+      .get(facturaId) as
+      | { id: number; tipo: TipoEcf; estado: string; mensaje: string | null; desde: number | null; actualizado_en: string; factura_estado: string; cliente_id: number; total: number }
+      | undefined;
+    if (!svc || !f || f.desde === null || f.factura_estado === "ANULADA" || svc.config().modo !== "real") return;
+    if (Date.now() - Date.parse(f.actualizado_en.replace(" ", "T")) < REVISAR_CADA_MS) return;
+    if (f.estado === "INCIERTO" || seRompioElProveedor(f)) {
+      db.prepare(`UPDATE ecf_documentos SET actualizado_en = datetime('now','localtime') WHERE id = ?`).run(f.id);
+      const { factura, lineas, cliente, emisor } = datosFactura(db, facturaId);
+      const payload = construirPayloadEcf({ tipo: f.tipo, emisor, config: svc.config(), factura, lineas, cliente, proforma: false });
+      const r = await recuperarEnvio(f.tipo, f.desde, payload, 60);
+      if (r?.ncf && !numeroOcupado(r.ncf)) {
+        guardarRespuesta(db, f.id, r, { modo: "real", clase: "FACTURA", facturaId });
+        auditar(db, { id: null, nombre: "Sistema" }, `ECF_FACTURA_${r.estado}`, "factura", facturaId, { ncf: r.ncf, mensaje: "Recuperado de ef2" });
+      }
+    } else if (f.estado === "ERROR") {
+      const repetida = db
+        .prepare(`SELECT 1 FROM facturas WHERE id > ? AND cliente_id = ? AND ABS(total - ?) < 0.01 AND estado != 'ANULADA'`)
+        .get(facturaId, f.cliente_id, f.total);
+      if (!repetida) await enviar(facturaId, "FACTURA");
+    }
+  }
+
   ipcMain.handle("ecf:obtener", async (_e, facturaId: number) => {
+    await completarSola(facturaId).catch(() => {});
     const doc = documento(db, facturaId, "FACTURA");
     // Un comprobante con numero pero sin QR (registrado a mano) se completa con lo que tiene ef2.
     if (svc && doc && doc.modo === "real" && doc.ncf && !doc.qr_link && (doc.estado === "ACEPTADO" || doc.estado === "EN_PROCESO")) {
@@ -210,6 +266,21 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
   });
 
   ipcMain.handle("ecf:emitir", (_e, facturaId: number) => enviar(facturaId, "FACTURA"));
+
+  // La nube la llama cada minuto mientras haya ventas sin numero (de las ultimas 24 horas): asi salen solas aunque nadie
+  // las abra. Devuelve cuantas siguen sin numero, para saber si hay que volver a intentarlo.
+  const sinNumero = () =>
+    db
+      .prepare(
+        `SELECT d.factura_id AS id FROM ecf_documentos d JOIN facturas f ON f.id = d.factura_id
+         WHERE d.clase = 'FACTURA' AND d.modo = 'real' AND d.desde IS NOT NULL AND d.estado IN ('INCIERTO','ERROR') AND d.intentos < 30
+           AND f.estado != 'ANULADA' AND d.creado_en > datetime('now','localtime','-1 day') ORDER BY d.id LIMIT 20`
+      )
+      .all() as { id: number }[];
+  ipcMain.handle("ecf:completarPendientes", async () => {
+    for (const { id } of sinNumero()) await completarSola(id).catch(() => {});
+    return sinNumero().length;
+  });
 
   // Ya no se reenvia a la fuerza (salian comprobantes repetidos). El canal queda para que las versiones anteriores lo digan claro.
   ipcMain.handle("ecf:reenviar", () => {
@@ -223,7 +294,7 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
     if (ESTADOS_LISTOS.includes(doc.estado)) throw new Error("Esta factura ya tiene su comprobante");
     const ncf = String(datos.ncf ?? "").trim().toUpperCase();
     if (!/^E(31|32|45)\d{10}$/.test(ncf)) throw new Error("El e-NCF debe verse asi: E320000000123 (la letra E, el tipo y 10 numeros)");
-    const repetido = db.prepare(`SELECT f.numero FROM ecf_documentos d JOIN facturas f ON f.id = d.factura_id WHERE d.ncf = ? AND d.factura_id != ?`).get(ncf, datos.factura_id) as { numero: number } | undefined;
+    const repetido = db.prepare(`SELECT f.numero FROM ecf_documentos d JOIN facturas f ON f.id = d.factura_id WHERE d.ncf = ? AND d.estado IN (${CON_NUMERO_PROPIO}) AND d.factura_id != ?`).get(ncf, datos.factura_id) as { numero: number } | undefined;
     if (repetido) throw new Error(`Ese e-NCF ya esta puesto en la factura ${repetido.numero}`);
     let respuesta: RespuestaEcf = { estado: doc.modo === "real" ? "EN_PROCESO" : "PROFORMA", ncf, mensaje: "Registrado a mano desde el portal de ef2", id_proveedor: null, track_id: null, qr_link: null, pdf_url: null, xml_path: null, codigo_seguridad: null, fecha_firma: null };
     if (doc.modo === "real") {
@@ -248,7 +319,9 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
   // Anulacion de una factura electronica: nota de credito (e-CF 34, anulacion total). Se pide desde la nube al anular.
   ipcMain.handle("ecf:anularFactura", async (_e, facturaId: number, razon?: string) => {
     const original = documento(db, facturaId, "FACTURA");
-    if (!original || original.modo !== "real" || !original.ncf) return null; // nada que anular ante la DGII (prueba o nunca se emitio)
+    // nada que anular ante la DGII (prueba o nunca se emitio). La nota sale sola solo si el numero esta confirmado como suyo:
+    // el de un intento fallido o dudoso puede ser de otra venta (si es suyo, se registra y se envia la nota a mano).
+    if (!original || original.modo !== "real" || !original.ncf || !["ACEPTADO", "EN_PROCESO"].includes(original.estado)) return null;
     if (!documento(db, facturaId, "NOTA_CREDITO")) {
       db.prepare(`INSERT INTO ecf_documentos (factura_id, clase, tipo, modo, estado) VALUES (?, 'NOTA_CREDITO', '34', 'real', 'PENDIENTE')`).run(facturaId);
     }
@@ -271,13 +344,13 @@ export function registerEcfIpc(db: DB, svc: ServicioEcf | null = null) {
 
   // ef2 contesto mal despues de mandar: se busca entre los numeros que gasto desde entonces el que sea igual a lo enviado.
   // Solo se toma si hay exactamente uno y no esta en otra factura; con dudas queda INCIERTO para revisarlo a mano.
-  async function recuperarEnvio(tipo: string, antes: number, payload: { ECF: unknown }): Promise<RespuestaEcf | null> {
+  async function recuperarEnvio(tipo: string, antes: number, payload: { ECF: unknown }, maximo = 10): Promise<RespuestaEcf | null> {
     const despues = await ultimoNumero(tipo);
-    if (despues - antes > 10) return null;
+    if (despues - antes > maximo) return null;
     const iguales: any[] = [];
     for (let n = antes + 1; n <= despues; n++) {
       const ncf = numeroEncf(tipo, n);
-      if (db.prepare(`SELECT 1 FROM ecf_documentos WHERE ncf = ?`).get(ncf)) continue;
+      if (numeroOcupado(ncf)) continue;
       const guardado = await buscarEnEf2(ncf);
       if (guardado && esElMismoEnviado(guardado, payload)) iguales.push(guardado);
     }

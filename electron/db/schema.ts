@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS ecf_documentos (
   fecha_firma TEXT,
   mensaje TEXT,
   detalle TEXT,
+  desde INTEGER,
   intentos INTEGER NOT NULL DEFAULT 0,
   creado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   actualizado_en TEXT NOT NULL DEFAULT (datetime('now','localtime')),

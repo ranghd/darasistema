@@ -336,5 +336,6 @@ export function leerRespuestaEcf(http: number, cuerpo: any, esProforma: boolean)
     cuerpo?.dgii_processed === true ||
     (cuerpo?.code === "DGII_ERROR" && cuerpo?.ncf_revertido !== true);
   if (pudoEmitirse) return { ...base, estado: "INCIERTO", mensaje: rechazo ?? `El proveedor respondio ${http}: revisa en su portal si se emitio` };
-  return { ...base, estado: "ERROR", mensaje: rechazo ?? `Error ${http} del proveedor` };
+  // No se emitio: si ef2 menciona un numero, lo revirtio y lo usara la proxima venta. No se queda en esta factura.
+  return { ...base, ncf: null, estado: "ERROR", mensaje: rechazo ?? `Error ${http} del proveedor` };
 }
