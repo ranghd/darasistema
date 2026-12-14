@@ -24,6 +24,7 @@ import NuevaFactura from "./pages/Facturacion/NuevaFactura";
 import DetalleFactura from "./pages/Facturacion/DetalleFactura";
 import FacturaElectronica from "./pages/Facturacion/FacturaElectronica";
 import NotasFactura from "./pages/Facturacion/NotasFactura";
+import ReporteElectronicas from "./pages/Reportes/ReporteElectronicas";
 import PreciosCambiados from "./pages/Reportes/PreciosCambiados";
 import ControlPiezas from "./pages/Caja/ControlPiezas";
 import CuentasPorCobrar from "./pages/Reportes/CuentasPorCobrar";
@@ -79,6 +80,7 @@ const RUTAS_ADMIN_EXTRA = [
   { path: "/reportes/resultados", element: <EstadoResultados /> },
   { path: "/reportes/balance-general", element: <BalanceGeneral /> },
   ...(sinImpuestos ? [] : [{ path: "/reportes/itbis", element: <ReporteItbis /> }]),
+  ...(usaEcf ? [{ path: "/reportes/facturas-electronicas", element: <ReporteElectronicas /> }] : []),
   { path: "/reportes/ventas", element: <ReporteVentas /> },
   { path: "/gastos", element: <Gastos /> },
   ...(usaNomina ? [{ path: "/nomina", element: <Nomina /> }] : []),

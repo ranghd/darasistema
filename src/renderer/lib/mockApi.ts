@@ -2,7 +2,7 @@
 // cuando la app corre como pagina web normal (sin Electron), para poder revisar
 // visualmente las pantallas en el navegador integrado durante el desarrollo.
 // La app real siempre usa window.api expuesto por electron/preload.ts.
-import type { EcfAjustes, EcfDocumento, EcfEstado, EcfPrueba, EcfRango, EcfSinEmitir, Empleado, EmpleadoInput, Nomina, NominaDetalle, NuevaNominaInput, BotellaFiadaInput, CategoriaPropia, CambioPlato, CompraPiezasInput, Mercancia, MercanciaInput, MercanciaResumen, MovimientoBotellaFiada, NotaFactura, Pieza, PlatoDia, PrecioCambiado, ReportePlato, SaldoBotellaFiada,
+import type { ComprobanteElectronico, ReporteComprobantesElectronicos, EcfAjustes, EcfDocumento, EcfEstado, EcfPrueba, EcfRango, EcfSinEmitir, Empleado, EmpleadoInput, Nomina, NominaDetalle, NuevaNominaInput, BotellaFiadaInput, CategoriaPropia, CambioPlato, CompraPiezasInput, Mercancia, MercanciaInput, MercanciaResumen, MovimientoBotellaFiada, NotaFactura, Pieza, PlatoDia, PrecioCambiado, ReportePlato, SaldoBotellaFiada,
   AsientoConLineas,
   Autor,
   Caja,
@@ -85,6 +85,35 @@ const ncfSecuencias: NcfSecuencia[] = [
   { id: 1, tipo: "B01", prefijo: "B01", desde: 1, hasta: 500, actual: 2, vencimiento: "2026-12-31", activo: 1 },
   { id: 2, tipo: "B02", prefijo: "B02", desde: 1, hasta: 2000, actual: 1, vencimiento: "2026-12-31", activo: 1 },
 ];
+
+// Comprobantes electronicos de ejemplo: [dias atras, tipo, cliente, RNC, total con ITBIS, e-NCF que modifica]. Negocios inventados.
+const comprobantesElectronicos: ComprobanteElectronico[] = (
+  [
+    [0, "E32", "Consumidor Final", null, 1300],
+    [1, "E31", "Clinica Ejemplo SRL", "1-01-00000-1", 23600],
+    [2, "E34", "Taller El Ejemplo", "1-01-00000-2", 2600, "E310000000014"],
+    [3, "E32", "Consumidor Final", null, 2400],
+    [4, "E45", "Hospital Municipal de Ejemplo", "4-01-00000-3", 35400],
+    [5, "E31", "Taller El Ejemplo", "1-01-00000-2", 6500],
+    [6, "E32", "Consumidor Final", null, 650],
+    [8, "E31", "Constructora Modelo SRL", "1-01-00000-4", 47200],
+    [10, "E32", "Consumidor Final", null, 1300],
+    [12, "E31", "Clinica Ejemplo SRL", "1-01-00000-1", 11800],
+    [20, "E32", "Consumidor Final", null, 3900],
+    [24, "E31", "Constructora Modelo SRL", "1-01-00000-4", 18880],
+  ] as [number, string, string, string | null, number, string?][]
+).map(([dias, tipo, cliente, rnc, total, modifica], i, todos) => {
+  const d = new Date();
+  d.setDate(d.getDate() - dias);
+  const subtotal = Math.round((total / 1.18) * 100) / 100;
+  // los numeros van subiendo con la fecha, cada tipo con los suyos
+  const numero = todos.slice(i).filter((x) => x[1] === tipo).length + (tipo === "E31" ? 10 : 0);
+  return {
+    id: i + 1, factura_id: 1, factura_numero: modifica ? 57 : 62 - i, clase: modifica ? "NOTA_CREDITO" : "FACTURA", tipo, ncf: `${tipo}${String(numero).padStart(10, "0")}`, ncf_modificado: modifica ?? null,
+    fecha: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`, cliente, rnc, condicion_pago: rnc ? "CREDITO" : "CONTADO",
+    subtotal, itbis: Math.round((total - subtotal) * 100) / 100, fianza: 0, total, estado: i === 0 ? "EN_PROCESO" : "ACEPTADO", anulada: false, nota_ncf: null, codigo_seguridad: "EJEMPL",
+  };
+});
 
 function warn() {
   // eslint-disable-next-line no-console
@@ -284,6 +313,10 @@ export const mockApi = {
     ventas: async (_desde?: string, _hasta?: string): Promise<ReporteVentas> => ({
       desde: "", hasta: "", porProducto: [], porVendedor: [], porCliente: [], porDia: [],
       resumen: { facturas: 0, clientes: 0, subtotal: 0, descuentos: 0, itbis: 0, fianzas: 0, total: 0, contado: 0, credito: 0, efectivo: 0, tarjeta: 0, transferencia: 0, cheque: 0, promedio: 0, costo: 0, ganancia: 0, anuladas: 0, total_anulado: 0 },
+    }),
+    comprobantesElectronicos: async (desde = "", hasta = "9999"): Promise<ReporteComprobantesElectronicos> => ({
+      primera: comprobantesElectronicos[comprobantesElectronicos.length - 1].fecha,
+      comprobantes: comprobantesElectronicos.filter((c) => c.fecha >= desde && c.fecha <= hasta),
     }),
     dashboard: async (..._args: any[]) => ({ ventasMes: 218300, porCobrar: 45000, facturasHoy: 3, envasesCirculando: 18, productosBajoStock: [] }),
   },

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { todayIso } from "../lib/format";
 import { Button } from "./ui";
 
@@ -34,19 +35,23 @@ const PRESETS: [string, string][] = [
   ["ANO", "Este año"],
 ];
 
-export function RangoFechas({ desde, hasta, onChange }: { desde: string; hasta: string; onChange: (r: { desde: string; hasta: string }) => void }) {
-  const activo = PRESETS.find(([k]) => {
-    const r = rangoDe(k);
-    return r.desde === desde && r.hasta === hasta;
-  })?.[0];
+// "primera": la fecha de lo mas viejo que hay; si se pasa, sale tambien el boton "Todas".
+export function RangoFechas({ desde, hasta, onChange, primera }: { desde: string; hasta: string; onChange: (r: { desde: string; hasta: string }) => void; primera?: string | null }) {
+  const [inicio, setInicio] = useState(primera);
+  useEffect(() => {
+    if (primera) setInicio(primera); // se queda puesto mientras carga otro periodo
+  }, [primera]);
+  const rangos: [string, string, { desde: string; hasta: string }][] = PRESETS.map(([k, t]) => [k, t, rangoDe(k)]);
+  if (inicio) rangos.push(["TODAS", "Todas", { desde: inicio, hasta: todayIso() }]);
+  const activo = rangos.find(([, , r]) => r.desde === desde && r.hasta === hasta)?.[0];
   return (
     <div className="flex flex-wrap items-end gap-2">
       <div className="flex flex-wrap gap-1">
-        {PRESETS.map(([k, t]) => (
+        {rangos.map(([k, t, r]) => (
           <button
             key={k}
             type="button"
-            onClick={() => onChange(rangoDe(k))}
+            onClick={() => onChange(r)}
             className={`rounded-lg px-3 py-2 text-xs font-medium ${activo === k ? "bg-brand-600 text-white" : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"}`}
           >
             {t}

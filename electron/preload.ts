@@ -181,6 +181,7 @@ const api = {
     preciosCambiados: (desde?: string, hasta?: string) => invoke("reportes:preciosCambiados", desde, hasta),
     cxcPorCliente: () => invoke("reportes:cxcPorCliente"),
     ventas: (desde?: string, hasta?: string) => invoke("reportes:ventas", desde, hasta),
+    comprobantesElectronicos: (desde?: string, hasta?: string) => invoke("reportes:comprobantesElectronicos", desde, hasta),
     dashboard: () => invoke("reportes:dashboard"),
   },
   config: {

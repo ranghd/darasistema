@@ -1,7 +1,7 @@
 import { ipcMain } from "electron";
 import type { DB } from "../db/types";
 import { fechaHoyRD } from "../db/contabilidad";
-import type { CxcCliente, PrecioCambiado, ReporteVentas } from "../shared/types";
+import type { ComprobanteElectronico, CxcCliente, PrecioCambiado, ReporteComprobantesElectronicos, ReporteVentas } from "../shared/types";
 import { TIPO_COMPROBANTE_INGRESO } from "../shared/ncf";
 
 function rangoClause(desde?: string, hasta?: string) {
@@ -288,6 +288,99 @@ export function registerReportesIpc(db: DB) {
       porCliente,
       porDia,
     } as ReporteVentas;
+  });
+
+  // Facturas y notas de credito electronicas con valor fiscal: las que tienen su e-NCF (no las de prueba, ni las rechazadas o sin emitir).
+  ipcMain.handle("reportes:comprobantesElectronicos", (_e, desde?: string, hasta?: string): ReporteComprobantesElectronicos => {
+    const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const hoy = fechaHoyRD();
+    const d = desde || hoy.slice(0, 7) + "-01";
+    const h = hasta || hoy;
+    const fiscal = (t: string) => `${t}.modo = 'real' AND ${t}.estado IN ('ACEPTADO','EN_PROCESO') AND ${t}.ncf IS NOT NULL`;
+    // La nota sale con la fecha del dia en que se envio: es la de su firma ("2026-11-28T..." o "28-11-2026 ...").
+    const fechaFirma = `CASE WHEN substr(n.fecha_firma, 5, 1) = '-' THEN substr(n.fecha_firma, 1, 10)
+                             WHEN substr(n.fecha_firma, 3, 1) = '-' THEN substr(n.fecha_firma, 7, 4) || '-' || substr(n.fecha_firma, 4, 2) || '-' || substr(n.fecha_firma, 1, 2) END`;
+    const deLaVenta = `f.numero AS factura_numero, f.fecha AS factura_fecha, f.condicion_pago, f.subtotal, f.itbis, f.fianza_total, f.total, f.estado AS factura_estado,
+                       f.nombre_cliente, c.codigo AS cliente_codigo, c.nombre AS cliente_nombre, c.rnc_cedula`;
+
+    const facturas = db
+      .prepare(
+        `SELECT e.id, e.factura_id, e.tipo, e.ncf, e.estado, e.codigo_seguridad, ${deLaVenta},
+                n.detalle AS devolucion, CASE WHEN ${fiscal("n")} THEN n.ncf END AS nota_ncf
+         FROM ecf_documentos e JOIN facturas f ON f.id = e.factura_id JOIN clientes c ON c.id = f.cliente_id
+         LEFT JOIN ecf_documentos n ON n.factura_id = e.factura_id AND n.clase = 'NOTA_CREDITO'
+         WHERE e.clase = 'FACTURA' AND ${fiscal("e")} AND f.fecha BETWEEN @desde AND @hasta`
+      )
+      .all({ desde: d, hasta: h }) as any[];
+    const notas = db
+      .prepare(
+        `SELECT * FROM (
+           SELECT n.id, n.factura_id, n.tipo, n.ncf, n.estado, n.codigo_seguridad, n.detalle AS devolucion, o.ncf AS ncf_modificado, ${deLaVenta},
+                  COALESCE(${fechaFirma}, (SELECT MAX(nf.fecha) FROM notas_factura nf WHERE nf.factura_id = n.factura_id AND nf.tipo = 'CREDITO'), substr(n.creado_en, 1, 10)) AS fecha_nota
+           FROM ecf_documentos n JOIN facturas f ON f.id = n.factura_id JOIN clientes c ON c.id = f.cliente_id
+           LEFT JOIN ecf_documentos o ON o.factura_id = n.factura_id AND o.clase = 'FACTURA'
+           WHERE n.clase = 'NOTA_CREDITO' AND ${fiscal("n")}
+         ) WHERE fecha_nota BETWEEN @desde AND @hasta`
+      )
+      .all({ desde: d, hasta: h }) as any[];
+
+    // Lo devuelto de una factura (nota por una parte); null si no hubo o si la nota la anula completa.
+    const devuelto = (detalle: string | null) => {
+      if (!detalle) return null;
+      const x = JSON.parse(detalle) as { total: number; lineas: { subtotal: number; itbis: number }[] };
+      return { subtotal: x.lineas.reduce((s, l) => s + l.subtotal, 0), itbis: x.lineas.reduce((s, l) => s + l.itbis, 0), total: x.total };
+    };
+    const comun = (x: any) => ({
+      id: x.id,
+      factura_id: x.factura_id,
+      factura_numero: x.factura_numero,
+      tipo: `E${x.tipo}`,
+      ncf: x.ncf,
+      // igual que en el comprobante: "Consumidor Final" con un nombre escrito en la caja sale con ese nombre
+      cliente: x.cliente_codigo === "CLI-0000" && x.nombre_cliente?.trim() ? x.nombre_cliente.trim() : x.cliente_nombre,
+      rnc: x.rnc_cedula || null,
+      condicion_pago: x.condicion_pago,
+      estado: x.estado,
+      anulada: x.factura_estado === "ANULADA",
+      codigo_seguridad: x.codigo_seguridad,
+    });
+
+    const comprobantes: ComprobanteElectronico[] = [
+      ...facturas.map((x) => {
+        // Una devolucion le baja el monto a la venta en el sistema, pero el comprobante que tiene la DGII sigue por el monto original.
+        const dev = devuelto(x.devolucion) ?? { subtotal: 0, itbis: 0, total: 0 };
+        return {
+          ...comun(x),
+          clase: "FACTURA" as const,
+          ncf_modificado: null,
+          fecha: x.factura_fecha,
+          subtotal: r2(x.subtotal + dev.subtotal),
+          itbis: r2(x.itbis + dev.itbis),
+          fianza: r2(x.fianza_total),
+          total: r2(x.total + dev.total),
+          nota_ncf: x.nota_ncf,
+        };
+      }),
+      ...notas.map((x) => {
+        const dev = devuelto(x.devolucion);
+        return {
+          ...comun(x),
+          clase: "NOTA_CREDITO" as const,
+          ncf_modificado: x.ncf_modificado,
+          fecha: x.fecha_nota,
+          subtotal: r2(dev ? dev.subtotal : x.subtotal),
+          itbis: r2(dev ? dev.itbis : x.itbis),
+          fianza: dev ? 0 : r2(x.fianza_total),
+          total: r2(dev ? dev.total : x.total),
+          nota_ncf: null,
+        };
+      }),
+    ].sort((a, b) => b.fecha.localeCompare(a.fecha) || b.id - a.id);
+
+    const { primera } = db
+      .prepare(`SELECT MIN(f.fecha) AS primera FROM ecf_documentos e JOIN facturas f ON f.id = e.factura_id WHERE e.clase = 'FACTURA' AND ${fiscal("e")}`)
+      .get() as { primera: string | null };
+    return { primera, comprobantes };
   });
 
   ipcMain.handle("reportes:dashboard", () => {

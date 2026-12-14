@@ -64,6 +64,7 @@ const NAV_COMPLETO = [
     section: "Reportes",
     items: [
       { to: "/reportes/ventas", label: "Reporte de Ventas" },
+      ...(usaEcf ? [{ to: "/reportes/facturas-electronicas", label: "Facturas electrónicas" }] : []),
       { to: "/reportes/resultados", label: "Estado de Resultados" },
       { to: "/reportes/balance-general", label: "Balance General" },
       { to: "/reportes/itbis", label: "Reporte de ITBIS" },

@@ -882,6 +882,38 @@ export interface ReporteVentas {
   porDia: { fecha: string; facturas: number; subtotal: number; itbis: number; total: number }[];
 }
 
+// Un comprobante electronico con valor fiscal (modo real y con su e-NCF): factura o nota de credito E34.
+// Los montos son los que se mandaron a la DGII (los de la nota van en positivo; al sumar se restan).
+export interface ComprobanteElectronico {
+  id: number;
+  factura_id: number;
+  factura_numero: number;
+  clase: "FACTURA" | "NOTA_CREDITO";
+  tipo: string;
+  ncf: string;
+  /** En la nota de credito: el e-NCF de la factura que modifica. */
+  ncf_modificado: string | null;
+  fecha: string;
+  cliente: string;
+  rnc: string | null;
+  condicion_pago: "CONTADO" | "CREDITO";
+  subtotal: number;
+  itbis: number;
+  fianza: number;
+  total: number;
+  estado: "ACEPTADO" | "EN_PROCESO";
+  anulada: boolean;
+  /** En la factura: el e-NCF de su nota de credito, si ya salio. */
+  nota_ncf: string | null;
+  codigo_seguridad: string | null;
+}
+
+export interface ReporteComprobantesElectronicos {
+  /** Fecha del primer comprobante electronico de la empresa (para pedir "Todas"). */
+  primera: string | null;
+  comprobantes: ComprobanteElectronico[];
+}
+
 // ---------- Gastos y cuentas por pagar ----------
 
 // Tipos de bienes y servicios comprados del formato 606 de la DGII.
